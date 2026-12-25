@@ -75,6 +75,18 @@ class Provider(ABC):
                 raise LairenError(f"cannot read {path}: {exc}") from exc
         return self.write_live(home, self.compose(existing, blob))
 
+    def has_login(self, blob: str) -> bool:
+        """Return True when a credential blob represents a logged-in session."""
+        return bool(blob.strip())
+
+    def capture_extra_files(self, home: Path) -> dict[str, str]:
+        """Capture non-secret home files needed to use a credential in a fresh home."""
+        return {}
+
+    def deploy_extra_files(self, home: Path, files: dict[str, str]) -> None:
+        """Ensure companion home files exist in a materialized home."""
+        return None
+
     def load_json(self, blob: str) -> dict[str, Any]:
         try:
             data = json.loads(blob)

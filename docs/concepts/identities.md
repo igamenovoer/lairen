@@ -58,7 +58,9 @@ An account can exist with:
 The holder is one live home attached to the account. It does not change the
 identity and cannot point at a different account. `account set-home` rejects a
 home whose live credential belongs to another identity; use `account update`
-when the identity itself changes.
+when the identity itself changes. When the target path is missing or logged
+out (empty tokens), `account set-home` materializes it from stored auth instead
+of treating it as a different identity.
 
 ## Identity changes
 
@@ -72,7 +74,7 @@ current one:
 - `--keep-home` is rejected
 
 ```bash
-lairen account update aj --home ~/kimi-homes/kimi-2064-2
+lairen account update aj --home ~/kimi-holders/kimi-2064-2
 ```
 
 The alias continues to resolve to the updated account.

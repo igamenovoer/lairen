@@ -135,13 +135,27 @@ When the holder is read and its credential is current, `sync` clears a
 ### account set-home
 
 ```text
-lairen account set-home REF --home PATH [--sync] [--json]
+lairen account set-home REF [--home PATH] [--sync] [--json]
 ```
 
-Attaches or replaces the holder. The home must hold the same identity; a
-different identity is rejected with a pointer to `account update`.
+Attaches or creates the holder home.
 
-`--sync` also captures auth from the new home. `set-home` clears a stale mark.
+- With `--home PATH`: if `PATH` already holds a live login for this identity,
+  attaches it. If `PATH` is missing or has no login (including an empty-token
+  Kimi credential), materializes stored auth into `PATH` and attaches it. A
+  live credential for a different identity is rejected with a pointer to
+  `account update`.
+- Without `--home`: uses the account's current holder path if set, otherwise a
+  lairen-managed directory `<data>/holders/<provider>/<alias-or-id>`, and
+  materializes stored auth when it is not already logged in.
+
+When materializing from stored auth, lairen first checks its known live homes
+(holder, deployment leases, `source_home`) for fresher same-identity tokens and
+updates the store before writing. It also writes companion home config saved in
+`<data>/home-templates/` (for Kimi, a usable `managed:kimi-code` `config.toml`).
+
+`--sync` captures auth from the live home into the store. `set-home` sets a
+fresh, non-stale holder record.
 
 ### account clear-home
 
@@ -228,6 +242,11 @@ refuses to overwrite a newer credential for the same or another account unless
 - Omitting `--home` uses `<project>/<provider project home>`.
 - A relative `--home` resolves under `--project` or the current directory.
 - Cursor has no project home name; pass `--home`.
+- For Kimi, `copy` also ensures `config.toml` in the target home has the managed
+  `managed:kimi-code` provider, model entries, and `default_model` (leaving an
+  already valid `config.toml` untouched). Kimi Code only reads credentials and
+  `config.toml` from `KIMI_CODE_HOME`, so point `KIMI_CODE_HOME` at the target
+  home to use a copy with Kimi (`lairen deploy env` does this for the holder).
 
 If the account has a holder and the target is not the holder, the holder is
 marked `possibly-stale` after a successful copy. The copy still succeeds. If
@@ -239,9 +258,14 @@ the target is the holder itself, the stale mark is cleared.
 lairen deploy link REF [--project P] [--home PATH] [--force]
 ```
 
-Requires a holder home. Creates `<project>/<provider project home>` as a
-symlink to the holder.
+Requires a holder pointer on the account (create one with
+`lairen account set-home REF` if the account has stored auth only). Creates
+`<project>/<provider project home>` as a symlink to the holder.
 
+- If the holder directory is missing or has no login and stored auth exists,
+  `link` restores it from stored auth first (`note:` on stderr).
+- If the holder directory holds a live login for a different identity, `link`
+  fails instead of linking to another account.
 - A symlink already pointing at the holder is a no-op.
 - A symlink to another target is replaced only with `--force`.
 - A real directory or file is never replaced. Move it aside first.
@@ -263,6 +287,13 @@ eval "$(lairen deploy env aj)"
 
 `auto` detects from `$SHELL` and defaults to POSIX `sh`. Providers without an
 environment variable (Cursor) are rejected with a pointer to `deploy link`.
+
+If the holder directory is missing or logged out and the account has stored
+auth, `deploy env` restores the holder from stored auth before printing the
+export (`note:` lines go to stderr, so stdout stays a single export command).
+If the holder holds a different live identity, it fails without printing an
+export. An account with no holder pointer is told to run
+`lairen account set-home REF` first.
 
 tmux integration uses [libtmux](https://github.com/tmux-python/libtmux):
 

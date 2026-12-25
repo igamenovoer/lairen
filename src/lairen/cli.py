@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +29,7 @@ from lairen.scan import best_per_account, scan_accounts
 from lairen.schema import require_current_schema, schema_status
 from lairen.shells import SHELL_CHOICES, export_command, normalize_shell
 from lairen.status import ProjectReport, format_problems, inspect_project
-from lairen.store import CredentialStore, Registry
+from lairen.store import CredentialStore, HomeTemplateStore, Registry
 from lairen.sync import apply_sync, candidate_homes, check_overwrite, plan_sync
 from lairen.targets import (
     foreign_home_warning,
@@ -35,7 +37,7 @@ from lairen.targets import (
     resolve_link_target,
 )
 from lairen.tmux import LibTmuxBackend, apply_tmux_env
-from lairen.util import epoch_to_iso, format_remaining, utc_now
+from lairen.util import epoch_to_iso, format_remaining, sha256_hex, utc_now
 
 
 class LairenGroup(click.Group):
@@ -226,6 +228,153 @@ def _read_home_identity(adapter, home: Path):
     return blob, identity
 
 
+def _template_store(paths: Paths) -> HomeTemplateStore:
+    return HomeTemplateStore(paths.home_templates_dir)
+
+
+def _remember_extras(templates: HomeTemplateStore, adapter, account_id: str, home: Path) -> None:
+    extras = adapter.capture_extra_files(home)
+    if extras:
+        templates.set(adapter.name, account_id, extras)
+
+
+def _extras_for(
+    record: Account,
+    adapter,
+    templates: HomeTemplateStore,
+    donors: Iterable[Path | None] = (),
+) -> dict[str, str]:
+    existing = templates.get(record.provider, record.id)
+    if existing:
+        return existing
+    candidates: list[Path] = []
+    for donor in donors:
+        if donor is not None:
+            candidates.append(donor.expanduser().resolve())
+    if record.source_home:
+        candidates.append(Path(record.source_home).expanduser().resolve())
+    if record.holder is not None and record.holder.home:
+        candidates.append(Path(record.holder.home).expanduser().resolve())
+    candidates.append(adapter.default_home().expanduser().resolve())
+    seen: set[str] = set()
+    for home in candidates:
+        key = str(home)
+        if key in seen:
+            continue
+        seen.add(key)
+        extras = adapter.capture_extra_files(home)
+        if extras:
+            templates.set(record.provider, record.id, extras)
+            return extras
+    return {}
+
+
+def _holder_slug(record: Account) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._@-]+", "_", record.alias or record.id).strip(".")
+    return slug or sha256_hex(record.id.encode(), length=12)
+
+
+def _live_login_blob(adapter, home: Path) -> str | None:
+    if not home.is_dir():
+        return None
+    try:
+        raw = adapter.read_live(home)
+    except (OSError, LairenError):
+        return None
+    return raw if adapter.has_login(raw) else None
+
+
+def _warn_if_refresh_expired(record: Account, adapter, blob: str) -> None:
+    try:
+        usage = adapter.local_usage(blob)
+    except LairenError:
+        return
+    refresh_exp = usage.get("refresh_token_expires_at")
+    if isinstance(refresh_exp, (int, float)) and refresh_exp <= time.time():
+        iso = epoch_to_iso(refresh_exp) or str(refresh_exp)
+        click.echo(
+            f"warning: refresh token for {record.ref} expired at {iso}; "
+            f"log in again and run `lairen account update {record.ref} --home PATH`",
+            err=True,
+        )
+
+
+def _materialize_home(
+    paths: Paths,
+    registry: Registry,
+    store: CredentialStore,
+    record: Account,
+    adapter,
+    target_home: Path,
+) -> str:
+    """Write stored (or freshest known live) auth plus home config into target_home."""
+    target_home = target_home.expanduser().resolve()
+    if target_home.exists() and not target_home.is_dir():
+        raise LairenError(f"holder home is not a directory: {target_home}")
+    blob = _load_stored_blob(record, store)
+    templates = _template_store(paths)
+
+    sync_home: Path | None = None
+    candidates = candidate_homes(paths, record, include_known=True)
+    plan = plan_sync(record, blob, adapter, candidates)
+    if plan.state == "update" and plan.blob is not None and plan.home is not None:
+        apply_sync(paths, store, plan)
+        registry.upsert(record)
+        blob = plan.blob
+        sync_home = plan.home
+        _remember_extras(templates, adapter, record.id, plan.home)
+        click.echo(
+            f"note: synced {record.ref} from {plan.home} before materializing holder",
+            err=True,
+        )
+
+    adapter.deploy(target_home, blob)
+    adapter.deploy_extra_files(target_home, _extras_for(record, adapter, templates, (sync_home,)))
+    _warn_if_refresh_expired(record, adapter, blob)
+    return blob
+
+
+def _ensure_live_holder(
+    paths: Paths,
+    registry: Registry,
+    store: CredentialStore,
+    record: Account,
+    adapter,
+) -> Path:
+    if record.holder is None or not record.holder.home:
+        raise LairenError(
+            f"{record.ref} has no holder home; "
+            f"run `lairen account set-home {record.ref}` to create one"
+        )
+    holder_home = Path(record.holder.home).expanduser().resolve()
+    live_blob = _live_login_blob(adapter, holder_home)
+    if live_blob is not None:
+        identity = adapter.parse_identity(holder_home, live_blob)
+        if identity.id != record.id:
+            raise LairenError(
+                f"holder home {holder_home} holds {adapter.name}/{identity.id}, "
+                f"not {record.ref}; run `lairen account set-home {record.ref}` to "
+                f"restore the holder, or `lairen account update {record.ref} "
+                f"--home {holder_home}` to rebind"
+            )
+        extras = _extras_for(record, adapter, _template_store(paths), (holder_home,))
+        adapter.deploy_extra_files(holder_home, extras)
+        return holder_home
+
+    if store.get(record.provider, record.id) is None:
+        raise LairenError(
+            f"holder home {holder_home} has no usable login and {record.ref} has "
+            "no stored auth; log in again or attach another home with "
+            f"`lairen account set-home {record.ref} --home PATH`"
+        )
+    _materialize_home(paths, registry, store, record, adapter, holder_home)
+    clear_holder_stale(record.holder)
+    record.holder.verified_at = utc_now()
+    registry.upsert(record)
+    click.echo(f"note: restored holder {holder_home} from stored auth", err=True)
+    return holder_home
+
+
 @click.group(
     cls=LairenGroup,
     context_settings={"help_option_names": ["-h", "--help"]},
@@ -308,6 +457,7 @@ def account_add(
             captured_at=now,
             source_home=str(home_path),
         )
+        _remember_extras(_template_store(paths), adapter, identity.id, home_path)
     if not no_holder:
         record.holder = Holder(
             home=str(home_path),
@@ -557,6 +707,7 @@ def account_update(
     now = utc_now()
     store.set(record.provider, new_id, blob)
     record.auth = Auth(stored=True, captured_at=now, source_home=str(home_path))
+    _remember_extras(_template_store(paths), adapter, new_id, home_path)
     if not keep_home:
         record.holder = Holder(
             home=str(home_path),
@@ -566,6 +717,7 @@ def account_update(
     registry.replace(record.provider, old_id, record)
     if new_id != old_id:
         store.delete(record.provider, old_id)
+        _template_store(paths).delete(record.provider, old_id)
     _record_deployment(
         paths,
         "update",
@@ -707,45 +859,66 @@ def account_sync(
 @click.argument("ref")
 @click.option(
     "--home",
-    required=True,
     type=click.Path(path_type=Path),
-    help="live provider home to attach",
+    help=(
+        "holder home directory; defaults to the current holder or a "
+        "lairen-managed home under its data directory"
+    ),
 )
 @click.option("--sync", "do_sync", is_flag=True, help="also capture auth from the home")
 @click.option("--json", "json_output", is_flag=True, help="emit machine-readable JSON")
 def account_set_home(
     ref: str,
-    home: Path,
+    home: Path | None,
     do_sync: bool,
     json_output: bool,
 ) -> None:
-    """Attach or replace an account's holder home."""
+    """Attach a holder home, or create one from stored auth when empty or missing."""
     paths, registry, store = _context()
     record = registry.resolve(ref)
     adapter = get_provider(record.provider)
     _warn_experimental(record.provider)
-    home_path = Path(home).expanduser().resolve()
-    if not home_path.is_dir():
+
+    if home is not None:
+        home_path = Path(home).expanduser().resolve()
+    elif record.holder is not None and record.holder.home:
+        home_path = Path(record.holder.home).expanduser().resolve()
+    else:
+        home_path = (paths.holders_dir / adapter.name / _holder_slug(record)).resolve()
+    if home_path.exists() and not home_path.is_dir():
         raise LairenError(f"holder home is not a directory: {home_path}")
-    blob, identity = _read_home_identity(adapter, home_path)
-    if identity.id != record.id:
-        raise LairenError(
-            f"{home_path} holds {adapter.name}/{identity.id}, not {record.ref}; "
-            f"run `lairen account update {record.ref} --home {home_path}`"
-        )
+
+    templates = _template_store(paths)
     now = utc_now()
+    live_blob = _live_login_blob(adapter, home_path)
+    materialized = False
+    synced = False
+    if live_blob is not None:
+        _, identity = _read_home_identity(adapter, home_path)
+        if identity.id != record.id:
+            raise LairenError(
+                f"{home_path} holds {adapter.name}/{identity.id}, not {record.ref}; "
+                f"run `lairen account update {record.ref} --home {home_path}`"
+            )
+        _remember_extras(templates, adapter, record.id, home_path)
+        if do_sync or store.get(record.provider, record.id) is None:
+            store.set(record.provider, record.id, live_blob)
+            record.auth = Auth(
+                stored=True,
+                captured_at=now,
+                source_home=str(home_path),
+            )
+            synced = True
+    else:
+        _materialize_home(paths, registry, store, record, adapter, home_path)
+        materialized = True
+        record.auth = Auth(stored=True, captured_at=now, source_home=str(home_path))
+
     record.holder = Holder(
         home=str(home_path),
         recorded_at=now,
         verified_at=now,
     )
-    if do_sync:
-        store.set(record.provider, record.id, blob)
-        record.auth = Auth(
-            stored=True,
-            captured_at=now,
-            source_home=str(home_path),
-        )
     registry.upsert(record)
     _record_deployment(
         paths,
@@ -759,7 +932,9 @@ def account_set_home(
         click.echo(json.dumps(_account_payload(record, store, []), indent=2))
         return
     click.echo(f"holder {record.ref} -> {home_path}")
-    if do_sync:
+    if materialized:
+        click.echo(f"materialized auth from lairen store into {home_path}")
+    if synced:
         click.echo(f"synced auth from {home_path}")
 
 
@@ -940,7 +1115,7 @@ def account_scan(
         return
 
     if do_add:
-        _, registry, store = _context()
+        paths, registry, store = _context()
         for hit in best_per_account(hits):
             existing = registry.get(hit.provider, hit.identity.id)
             record = existing or Account(
@@ -953,6 +1128,12 @@ def account_scan(
             now = utc_now()
             if not holder_only:
                 store.set(hit.provider, hit.identity.id, hit.credential.read_text(encoding="utf-8"))
+                _remember_extras(
+                    _template_store(paths),
+                    get_provider(hit.provider),
+                    hit.identity.id,
+                    hit.home,
+                )
                 record.auth = Auth(
                     stored=True,
                     captured_at=now,
@@ -1013,6 +1194,7 @@ def account_remove(ref: str, yes: bool, json_output: bool) -> None:
             )
     payload = _account_payload(record, store, associations)
     store.delete(record.provider, record.id)
+    _template_store(paths).delete(record.provider, record.id)
     registry.remove(record.provider, record.id)
     _record_deployment(
         paths,
@@ -1117,6 +1299,7 @@ def deploy_copy(
         os.chmod(snapshot, 0o600)
 
     written = adapter.deploy(target_home, blob)
+    adapter.deploy_extra_files(target_home, _extras_for(record, adapter, _template_store(paths)))
     holder_home = (
         Path(record.holder.home).expanduser().resolve()
         if record.holder is not None
@@ -1179,14 +1362,7 @@ def deploy_link(
     record = registry.resolve(ref)
     adapter = get_provider(record.provider)
     _warn_experimental(record.provider)
-    if record.holder is None or not record.holder.home:
-        raise LairenError(
-            f"{record.ref} has no holder home; "
-            f"run `lairen account set-home {record.ref} --home PATH`"
-        )
-    holder_home = Path(record.holder.home).expanduser().resolve()
-    if not holder_home.is_dir():
-        raise LairenError(f"holder home is missing: {holder_home}")
+    holder_home = _ensure_live_holder(paths, registry, store, record, adapter)
 
     target = resolve_link_target(adapter, project, home)
     target_home = target.home
@@ -1289,7 +1465,7 @@ def deploy_env(
             "--no-print requires --tmux, --tmux-session, or --tmux-global"
         )
 
-    _, registry, _ = _context()
+    paths, registry, store = _context()
     record = registry.resolve(ref)
     adapter = get_provider(record.provider)
     if not adapter.env_var:
@@ -1297,14 +1473,7 @@ def deploy_env(
             f"{record.provider} has no provider home environment variable; "
             "use `lairen deploy link` instead"
         )
-    if record.holder is None or not record.holder.home:
-        raise LairenError(
-            f"{record.ref} has no holder home; "
-            f"run `lairen account set-home {record.ref} --home PATH`"
-        )
-    holder_home = Path(record.holder.home).expanduser().resolve()
-    if not holder_home.is_dir():
-        raise LairenError(f"holder home is missing: {holder_home}")
+    holder_home = _ensure_live_holder(paths, registry, store, record, adapter)
     state = holder_state(record.provider, record.holder)
     if state == "possibly-stale":
         click.echo(

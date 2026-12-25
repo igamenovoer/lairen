@@ -93,6 +93,8 @@ DEPLOY MODES
   lairen deploy copy codex/alice@example.com --project ~/code/project-a
   lairen deploy link codex/alice@example.com --project ~/code/project-b
   eval "$(lairen deploy env codex/alice@example.com)"
+  # Create a holder from stored auth alone:
+  lairen account set-home <ref>
 
 ACCOUNT EXAMPLE
   lairen account add --provider codex \\
@@ -129,8 +131,9 @@ ACCOUNT
   lairen account sync [REF ...] [--home PATH ...] [--holder-only]
         [--dry-run] [--strict] [--json]
     Pull fresher auth into the store. Never changes the holder.
-  lairen account set-home REF --home PATH [--sync] [--json]
-    Attach/replace the holder; identity must match.
+  lairen account set-home REF [--home PATH] [--sync] [--json]
+    Attach holder; create from stored auth if PATH is missing/logged out.
+    Omit --home to use the current holder or a lairen-managed holder home.
   lairen account clear-home REF [--json]
   lairen account alias [REF] [NAME] [--clear] [--json]
   lairen account usage [REF ...] [--json]          (alias: account stats)
@@ -208,7 +211,7 @@ _WORKFLOWS = """\
    lairen account sync aj --home ~/code/project-b/.codex
 
 10. Identity changed (new Kimi device)
-    lairen account update aj --home ~/kimi-homes/kimi-2064-2
+    lairen account update aj --home ~/kimi-holders/kimi-2064-2
     # The ref changes; the alias survives; the new home becomes the holder.
 
 11. Find accounts with no active deployment
@@ -244,10 +247,15 @@ ACCOUNT ADD
   it is used by deploy env and by doctor's default-home report.
 
 DEPLOY
-  copy writes the stored credential into the target.
+  copy writes stored auth (and Kimi managed config.toml when missing).
   link symlinks <project>/<provider project home> -> holder home.
-  env prints an export for the provider env var.
-  cursor has no project home name; link requires --home.
+  env prints an export for the provider env var (KIMI_CODE_HOME for kimi).
+  link/env restore a missing or logged-out holder from stored auth (pulling
+  fresher known live tokens first); they refuse when no holder is attached.
+  link/env also refuse a holder path now holding a different identity.
+  kimi only reads credentials/config from KIMI_CODE_HOME (~/.kimi-code
+  fallback), not project .kimi-code; a project .kimi-code copy needs
+  KIMI_CODE_HOME pointing at it. cursor link requires --home.
 
 STALENESS
   copy deploy to a home other than the holder marks the holder possibly
@@ -267,6 +275,8 @@ DEFAULT PATHS
   config  ${XDG_CONFIG_HOME:-~/.config}/lairen/registry.json
   data    ${XDG_DATA_HOME:-~/.local/share}/lairen/credentials.json  (0600)
           <data>/schema.json  (state schema version, current v3)
+          <data>/holders/  (lairen-managed holder homes created by set-home)
+          <data>/home-templates/  (saved non-secret home config templates)
   state   <data>/state/snapshots/<provider>-<UTC timestamp>/<relpath>
           <data>/state/migrations/<UTC timestamp>/  (pre-migration backups)
           <data>/state/deployments.jsonl  (append-only history)
@@ -297,6 +307,12 @@ SNAPSHOTS
   A copy of an existing target is made before copy deploy replaces it.
   Snapshots are never pruned and are not encrypted. Skip with --no-backup.
   Restore: cp <snapshot> <target credential>; chmod 600 <target credential>.
+
+HOME TEMPLATES
+  home-templates/ stores non-secret companion files captured with auth
+  (for kimi: managed:kimi-code provider, model entries, default_model, and
+  oauth services from config.toml, without third-party API keys). Materialized
+  holders and copy targets reuse it to stay runnable after donors disappear.
 
 DEPLOYMENTS
   deployments.jsonl records deploy, link, sync, update, remove, set-home,

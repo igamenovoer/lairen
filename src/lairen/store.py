@@ -9,7 +9,7 @@ from pathlib import Path
 
 from lairen.errors import LairenError
 from lairen.models import Account
-from lairen.util import atomic_write_text
+from lairen.util import atomic_write_text, sha256_hex
 
 ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+@-]{0,63}$")
 
@@ -213,3 +213,50 @@ class CredentialStore:
 
     def count(self) -> int:
         return len(self._load())
+
+
+class HomeTemplateStore:
+    """Companion home files (relative path -> text) saved alongside stored auth."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+
+    @staticmethod
+    def _clean(files: dict[str, str]) -> dict[str, str]:
+        clean: dict[str, str] = {}
+        for rel, text in files.items():
+            rel_path = Path(rel)
+            if rel_path.is_absolute() or ".." in rel_path.parts or not rel_path.parts:
+                continue
+            clean[rel_path.as_posix()] = str(text)
+        return clean
+
+    def _path(self, provider: str, account_id: str) -> Path:
+        digest = sha256_hex(f"{provider}:{account_id}".encode(), length=32)
+        return self.directory / f"{provider}-{digest}.json"
+
+    def get(self, provider: str, account_id: str) -> dict[str, str]:
+        path = self._path(provider, account_id)
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise LairenError(f"cannot read home template {path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise LairenError(f"home template {path} must be a JSON object")
+        return self._clean({str(k): str(v) for k, v in data.items()})
+
+    def set(self, provider: str, account_id: str, files: dict[str, str]) -> None:
+        clean = self._clean(files)
+        if not clean:
+            return
+        payload = json.dumps(clean, indent=2, ensure_ascii=False)
+        atomic_write_text(self._path(provider, account_id), payload + "\n", mode=0o600)
+
+    def delete(self, provider: str, account_id: str) -> bool:
+        path = self._path(provider, account_id)
+        if not path.exists():
+            return False
+        path.unlink()
+        return True

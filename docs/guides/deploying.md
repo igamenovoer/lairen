@@ -5,8 +5,21 @@
 | Mode | What it does | Requires |
 |---|---|---|
 | `copy` | Write stored auth into a project home | stored auth |
-| `link` | Symlink a project home to the holder | holder home |
-| `env` | Print a shell export for the holder | holder home + provider env var |
+| `link` | Symlink a project home to the holder | holder pointer |
+| `env` | Print a shell export for the holder | holder pointer + provider env var |
+
+For `link` and `env`, lairen keeps the holder usable on its own:
+
+- A holder pointer is required. If the account has only stored auth and no
+  holder pointer, create one first with `lairen account set-home REF` (no
+  `--home` needed); lairen places it under `<data>/holders/<provider>/...` and
+  populates it from stored auth.
+- If the holder directory is missing or logged out and stored auth exists,
+  `link` and `env` restore it from stored auth (after pulling fresher tokens
+  from lairen's other known live homes when available). The restoration note
+  goes to stderr so `eval "$(lairen deploy env ...)"` is unaffected.
+- If the holder directory holds a live credential for a different identity,
+  both commands fail without using or overwriting it.
 
 ## Target resolution
 
@@ -50,6 +63,14 @@ Before writing, lairen:
 
 `--sync` first runs `account sync` for the account, then writes the refreshed
 blob.
+
+For Kimi, `copy` also ensures `config.toml` in the target home contains the
+managed `managed:kimi-code` provider, model entries, and a valid `default_model`
+(preserving an existing valid `config.toml`). Kimi Code only reads credentials
+and `config.toml` from `KIMI_CODE_HOME` (or `~/.kimi-code`), not from a project's
+`.kimi-code/` directory by itself: use `deploy env` to point a shell's
+`KIMI_CODE_HOME` at the holder, or export `KIMI_CODE_HOME` to a `--home` copy
+target.
 
 ### Holder staleness
 
@@ -182,7 +203,10 @@ nothing. `--tmux-session` and `--tmux-global` are mutually exclusive.
 | `deploy env` | unchanged |
 
 Derived states also include `missing` (home is gone), `no-login` (home exists
-without a credential), and `none` (no holder).
+without a usable credential, such as an empty-token Kimi file), and `none` (no
+holder). For an account with stored auth, `lairen account set-home REF` and the
+next `deploy env`/`deploy link` restore a `missing` or `no-login` holder back to
+`ok` (their `status --strict` fix hint is `lairen account set-home REF`).
 
 ## Listing deployments
 

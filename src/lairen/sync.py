@@ -11,8 +11,9 @@ from lairen.errors import LairenError
 from lairen.holder import clear_holder_stale
 from lairen.models import Account, Auth
 from lairen.paths import Paths
+from lairen.providers import get_provider
 from lairen.providers.base import Identity, Provider
-from lairen.store import CredentialStore
+from lairen.store import CredentialStore, HomeTemplateStore
 from lairen.util import utc_now
 
 Freshness = tuple[float, float, float]
@@ -257,6 +258,12 @@ def apply_sync(paths: Paths, store: CredentialStore, plan: SyncPlan) -> None:
         return
     account = plan.account
     store.set(account.provider, account.id, plan.blob)
+    adapter = get_provider(account.provider)
+    extras = adapter.capture_extra_files(plan.home)
+    if extras:
+        HomeTemplateStore(paths.home_templates_dir).set(
+            account.provider, account.id, extras
+        )
     home = str(plan.home.resolve())
     account.auth = Auth(stored=True, captured_at=utc_now(), source_home=home)
     if account.holder is not None and account.holder.home:

@@ -14,7 +14,7 @@ inside lairen, point at one live holder home, or both. A project can use the
 account by copying the stored auth, linking to the holder, or activating the
 holder in the current shell.
 
-Status: `2.1.0`, Pixi-managed, Click-based. Codex and Kimi are the tested
+Status: `2.1.1`, Pixi-managed, Click-based. Codex and Kimi are the tested
 adapters; the other provider adapters are implemented but remain experimental
 because this project has no live credentials for them yet.
 
@@ -99,8 +99,11 @@ Codex and Kimi are the tested paths:
 lairen account add --provider codex --home ~/codex-holders/codex-aj --alias aj
 
 # Record a Kimi home without storing a credential copy.
-lairen account add --provider kimi --home ~/kimi-homes/kimi-2064-1 \
-  --alias kimi-2064-1 --holder-only
+lairen account add --provider kimi --home ~/kimi-holders/kimi-login-1 \
+  --alias kimi-1 --holder-only
+
+# Attach a lairen-managed holder created from stored auth alone.
+lairen account set-home kimi-1
 
 # Account overview: auth, holder state, deployments.
 lairen account list
@@ -148,11 +151,36 @@ the account, not in a separate registry:
 }
 ```
 
+A holder can also be created or restored by lairen itself from stored auth:
+
+- `lairen account set-home REF` (no `--home`) materializes a holder into the
+  current holder path, or into a new lairen-managed directory under
+  `<data>/holders/<provider>/<name>` when no holder is attached.
+- `lairen account set-home REF --home PATH` attaches an existing matching login
+  at `PATH`; when `PATH` is missing or logged out, it writes stored auth there
+  instead. A live login belonging to a different identity is always rejected.
+- Before materializing from store, lairen checks its known homes (holder,
+  deployment leases, `source_home`) and pulls fresher same-identity tokens into
+  the store first.
+- `deploy env` and `deploy link` automatically restore a holder whose directory
+  is missing or logged out from stored auth. An account with no holder pointer
+  is pointed to `account set-home REF`.
+
+For Kimi, stored credentials are paired with a non-secret `config.toml` template
+(saved under `<data>/home-templates/`) containing the `managed:kimi-code`
+provider, model catalog, `default_model`, and OAuth search/fetch settings. Kimi
+Code reads credentials and `config.toml` only from `KIMI_CODE_HOME` (falling back
+to `~/.kimi-code`), never from a project's `.kimi-code/` on its own — so
+`deploy env` (`export KIMI_CODE_HOME=...`) is the direct way to activate a Kimi
+holder in a shell. To use a `deploy copy` target with Kimi, point `KIMI_CODE_HOME`
+at that target home.
+
 Deployment modes:
 
-- **copy** writes the stored credential into a target home. If the account has
-  a holder and the target is not the holder, the holder is marked
-  `possibly-stale`. The copy still succeeds.
+- **copy** writes the stored credential (and Kimi's managed `config.toml` when
+  the target config lacks it) into a target home. If the account has a holder
+  and the target is not the holder, the holder is marked `possibly-stale`. The
+  copy still succeeds.
 - **link** creates `<project>/<provider native home>` as a symlink to the
   holder. Project sessions, caches, and refreshed tokens land in the holder.
 - **env** prints one shell export so the current shell and its children use the
@@ -254,7 +282,7 @@ lairen account show REF [--json]
 lairen account update REF --home PATH [--label L] [--keep-home]
 lairen account sync [REF ...] [--home PATH ...] [--holder-only]
                     [--dry-run] [--strict] [--json]
-lairen account set-home REF --home PATH [--sync] [--json]
+lairen account set-home REF [--home PATH] [--sync] [--json]
 lairen account clear-home REF [--json]
 lairen account alias [REF] [NAME] [--clear] [--json]
 lairen account usage [REF ...] [--json]          (alias: account stats)

@@ -577,12 +577,12 @@ def _holder_problem(add, account: Account, state: str, reason: str | None) -> No
             "holder-missing",
             account.ref,
             f"{account.ref}: holder {home} is missing",
-            f"lairen account set-home {account.ref} --home PATH",
+            f"lairen account set-home {account.ref}",
         )
     elif state == "no-login":
         add(
             "holder-no-login",
             account.ref,
             f"{account.ref}: holder {home} has no login",
-            f"lairen account sync {account.ref} --home {home}",
+            f"lairen account set-home {account.ref}",
         )

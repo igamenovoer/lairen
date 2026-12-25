@@ -2,6 +2,38 @@
 
 All notable changes to lairen are documented here.
 
+## 2.1.1 - 2026-12-25
+
+### Added
+
+- Lairn-managed holder homes under `<data>/holders/` and per-account companion
+  home templates under `<data>/home-templates/` (mode `0600`).
+- Kimi companion `config.toml` support: capturing auth (`account add`,
+  `account update`, `account sync`, `account set-home --sync`,
+  `account scan --add`) also saves the non-secret `managed:kimi-code` provider,
+  model catalog, `default_model`, and OAuth search/fetch service entries (no
+  third-party API keys). Materializing holders or running `deploy copy` ensures
+  the target home has a runnable `config.toml` without touching a healthy one.
+- `lairen account set-home REF` without `--home` creates or repairs a holder
+  from stored auth in the current holder path or a lairen-managed holder dir.
+- Self-contained holder materialization pulls fresher known live tokens from
+  the deployment ledger and `source_home` before writing stored auth.
+
+### Changed
+
+- `lairen account set-home --home PATH` now materializes stored auth into
+  `PATH` when `PATH` is missing or logged out, instead of failing. It still
+  rejects a live credential belonging to a different identity.
+- `deploy env` and `deploy link` automatically restore a missing or logged-out
+  holder from stored auth (with a `note:` on stderr) and refuse to use a holder
+  path that now holds a different account's live identity. Accounts with no
+  holder pointer are pointed to `lairen account set-home REF`.
+- `holder_state` reports `no-login` for Kimi homes whose token file exists but
+  has empty tokens, and `KimiProvider.parse_identity` rejects logged-out blobs
+  instead of minting a content-hash identity (scan ignores them too).
+- `status` holder `missing` / `no-login` fix hints now use
+  `lairen account set-home REF`, which restores the holder from stored auth.
+
 ## 2.1.0 - 2026-11-12
 
 ### Added

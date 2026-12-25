@@ -53,3 +53,11 @@ class Paths:
     @property
     def snapshots_dir(self) -> Path:
         return self.state_dir / "snapshots"
+
+    @property
+    def holders_dir(self) -> Path:
+        return self.data_dir / "holders"
+
+    @property
+    def home_templates_dir(self) -> Path:
+        return self.data_dir / "home-templates"

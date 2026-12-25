@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from lairen.errors import LairenError
 from lairen.models import Holder
 from lairen.providers import get_provider
 from lairen.util import utc_now
@@ -20,7 +21,11 @@ def holder_state(provider_name: str, holder: Holder | None) -> str:
     if not home.is_dir():
         return "missing"
     adapter = get_provider(provider_name)
-    if not adapter.credential_path_for(home).is_file():
+    try:
+        blob = adapter.read_live(home)
+    except (OSError, LairenError):
+        return "no-login"
+    if not adapter.has_login(blob):
         return "no-login"
     if holder.stale_since:
         return "possibly-stale"

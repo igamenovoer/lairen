@@ -13,6 +13,8 @@ directories with mode `0700` and files with mode `0600`.
 | Data | `${XDG_DATA_HOME:-~/.local/share}/lairen/` |
 | Schema marker | `${XDG_DATA_HOME:-~/.local/share}/lairen/schema.json` |
 | Credential store | `${XDG_DATA_HOME:-~/.local/share}/lairen/credentials.json` |
+| Holder homes | `${XDG_DATA_HOME:-~/.local/share}/lairen/holders/` (created by `account set-home` without `--home`) |
+| Home templates | `${XDG_DATA_HOME:-~/.local/share}/lairen/home-templates/` (non-secret companion config per account) |
 | State | `~/.local/share/lairen/state/` |
 | Snapshots | `~/.local/share/lairen/state/snapshots/` |
 | Migration backups | `~/.local/share/lairen/state/migrations/` |
@@ -37,6 +39,8 @@ The layout becomes:
   config/registry.json
   data/credentials.json
   data/schema.json
+  data/holders/
+  data/home-templates/
   data/state/snapshots/
   data/state/migrations/
   data/state/deployments.jsonl
