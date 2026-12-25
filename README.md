@@ -14,7 +14,7 @@ inside lairen, point at one live holder home, or both. A project can use the
 account by copying the stored auth, linking to the holder, or activating the
 holder in the current shell.
 
-Status: `2.1.1`, Pixi-managed, Click-based. Codex and Kimi are the tested
+Status: `2.1.2`, Pixi-managed, Click-based. Codex and Kimi are the tested
 adapters; the other provider adapters are implemented but remain experimental
 because this project has no live credentials for them yet.
 
@@ -35,6 +35,7 @@ because this project has no live credentials for them yet.
 - Python `>=3.11` (the Pixi environment pins the 3.11 line)
 - Pixi for the managed development environment
 - Click for the CLI
+- Rich for human-readable terminal tables
 
 ## Install
 

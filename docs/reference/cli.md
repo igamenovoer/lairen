@@ -26,6 +26,29 @@ Top-level commands:
 Refs are `provider/id`, a unique alias, a unique bare id, or a unique label.
 See [Identities and refs](../concepts/identities.md).
 
+## Output formatting
+
+Human-readable tables are rendered with
+[Rich](https://github.com/Textualize/rich). Layout adapts to terminal width so
+long `kimi/<user_id>--<device_id>` refs and home paths do not spill off screen:
+
+- When the table's natural column widths fit within the terminal width,
+  lairen draws a horizontal rounded-border `rich.Table` with one line per
+  value (multi-value cells still stack each item on its own line).
+- Otherwise (typical 80–160 column terminals for wide tables like
+  `account list`, `status`, and `providers`), lairen prints one aligned
+  key-value block per row, using the same uppercase column names as field
+  labels. Multiple deployments or project leases appear on separate lines
+  under `DEPLOYED` / `OTHER PROJECTS`.
+- Values are never cropped with `…`. Long paths and refs wrap on `/` or `-`
+  boundaries first and only split a single segment if it alone exceeds the
+  column width.
+- Colors (headers, aliases, and state values) appear only on an interactive
+  terminal; `NO_COLOR` and `TERM=dumb` are respected. Piped output and test
+  captures contain no ANSI escape codes, with width taken from `COLUMNS` when
+  set (default `120`).
+- Commands with `--json` are unchanged and never render Rich formatting.
+
 ## account
 
 ```text

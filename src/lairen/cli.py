@@ -14,6 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import click
+from rich.cells import cell_len
+from rich.console import Console
+from rich.table import Table, box
+from rich.text import Text
 
 from lairen import __version__
 from lairen import manual as manual_content
@@ -58,28 +62,176 @@ def _context() -> tuple[Paths, Registry, CredentialStore]:
     return paths, Registry(paths.registry_path), CredentialStore(paths.credentials_path)
 
 
-def _display_width(value: Any) -> int:
-    return len(click.unstyle(str(value)))
+_ATOMIC_TABLE_HEADERS = frozenset(
+    {
+        "AUTH",
+        "HOLDER STATE",
+        "STATE",
+        "MODE",
+        "SOURCE",
+        "TESTED",
+        "DEPTH",
+        "REMAINING",
+        "ACCESS EXPIRES",
+        "ACCESS EXPIRES (UTC)",
+        "DEPLOYED AT",
+    }
+)
+
+_VALUE_STYLES = {
+    "ok": "green",
+    "current": "green",
+    "active": "green",
+    "stored": "green",
+    "possibly-stale": "yellow",
+    "drifted": "yellow",
+    "overwritten": "yellow",
+    "no-login": "red",
+    "missing": "red",
+    "invalid": "red",
+    "unregistered": "red",
+    "missing-auth": "red",
+    "none": "dim",
+}
+
+_WRAP_SPLIT_RE = re.compile(r"((?<=/)|(?<=-))")
+_NON_TTY_TABLE_WIDTH = 120
 
 
-def _pad_cell(value: Any, width: int) -> str:
-    text = str(value)
-    return text + " " * (width - _display_width(text))
-
-
-def _print_table(headers: tuple[str, ...], rows: list[tuple[Any, ...]]) -> None:
-    widths = [len(header) for header in headers]
-    for row in rows:
-        for index, cell in enumerate(row):
-            widths[index] = max(widths[index], _display_width(cell))
-    click.echo(
-        "  ".join(header.ljust(width) for header, width in zip(headers, widths, strict=True))
+def _table_console() -> Console:
+    if sys.stdout.isatty():
+        return Console(markup=False, highlight=False)
+    raw_columns = os.environ.get("COLUMNS", "")
+    if raw_columns.isdigit() and int(raw_columns) > 0:
+        columns = int(raw_columns)
+    else:
+        columns = _NON_TTY_TABLE_WIDTH
+    return Console(
+        width=max(40, columns),
+        force_terminal=False,
+        markup=False,
+        highlight=False,
+        color_system=None,
     )
-    click.echo("  ".join("-" * width for width in widths))
-    for row in rows:
-        click.echo(
-            "  ".join(_pad_cell(cell, width) for cell, width in zip(row, widths, strict=True))
+
+
+def _value_style(header: str, value: str) -> str | None:
+    if "\n" in value or value == "-":
+        return None
+    if header == "ALIAS":
+        return "bold yellow"
+    if header in ("AUTH", "STATE", "HOLDER STATE"):
+        return _VALUE_STYLES.get(value)
+    return None
+
+
+def _hard_slices(text: str, width: int) -> list[str]:
+    pieces: list[str] = []
+    current: list[str] = []
+    current_width = 0
+    for char in text:
+        char_width = max(1, cell_len(char))
+        if current and current_width + char_width > width:
+            pieces.append("".join(current))
+            current = [char]
+            current_width = char_width
+        else:
+            current.append(char)
+            current_width += char_width
+    if current:
+        pieces.append("".join(current))
+    return pieces or [""]
+
+
+def _wrap_value(text: str, width: int, *, atomic: bool = False) -> str:
+    """Wrap long values on '/' or '-' boundaries without dropping characters."""
+    width = max(8, width)
+    wrapped: list[str] = []
+    for line in str(text).split("\n"):
+        if atomic or cell_len(line) <= width:
+            wrapped.append(line)
+            continue
+        tokens = [token for token in _WRAP_SPLIT_RE.split(line) if token]
+        current = ""
+        for token in tokens:
+            if current and cell_len(current) + cell_len(token) > width:
+                wrapped.append(current.rstrip())
+                current = token.lstrip()
+            else:
+                current += token
+            while cell_len(current) > width:
+                pieces = _hard_slices(current, width)
+                wrapped.extend(pieces[:-1])
+                current = pieces[-1]
+        if current:
+            wrapped.append(current.rstrip())
+    return "\n".join(wrapped)
+
+
+def _styled_text(header: str, value: str) -> Text:
+    style = _value_style(header, value)
+    return Text(value, style=style) if style else Text(value)
+
+
+def _emit_table(con: Console, renderable: Any) -> None:
+    with con.capture() as capture:
+        con.print(renderable, soft_wrap=True)
+    lines = [line.rstrip() for line in capture.get().splitlines()]
+    con.file.write("\n".join(lines).rstrip("\n") + "\n")
+
+
+def _print_table(
+    headers: tuple[str, ...],
+    rows: list[tuple[Any, ...]],
+    *,
+    console: Console | None = None,
+) -> None:
+    con = console or _table_console()
+    cell_rows = [[str(cell) for cell in row] for row in rows]
+    natural_widths = []
+    for index, header in enumerate(headers):
+        candidates = [header] + [line for row in cell_rows for line in row[index].split("\n")]
+        natural_widths.append(max(cell_len(text) for text in candidates))
+    border_overhead = (len(headers) + 1) + 2 * len(headers)
+
+    if not cell_rows or con.size.width >= sum(natural_widths) + border_overhead:
+        table = Table(
+            box=box.ROUNDED,
+            show_header=True,
+            show_lines=False,
+            expand=False,
+            padding=(0, 1),
+            header_style="bold cyan",
+            border_style="dim",
         )
+        for index, header in enumerate(headers):
+            table.add_column(
+                header,
+                width=natural_widths[index],
+                no_wrap=True,
+                overflow="fold",
+            )
+        for row in cell_rows:
+            table.add_row(*[_styled_text(headers[i], row[i]) for i in range(len(headers))])
+        _emit_table(con, table)
+        return
+
+    key_width = max(cell_len(header) for header in headers)
+    value_width = max(16, con.size.width - key_width - 4)
+    grid = Table.grid(expand=False, padding=(0, 1))
+    grid.add_column(width=key_width, no_wrap=True, overflow="fold")
+    grid.add_column(width=value_width, no_wrap=True, overflow="fold")
+    for row_index, row in enumerate(cell_rows):
+        if row_index > 0:
+            grid.add_row("", "")
+        for index, header in enumerate(headers):
+            value = _wrap_value(
+                row[index],
+                value_width,
+                atomic=header in _ATOMIC_TABLE_HEADERS,
+            )
+            grid.add_row(Text(header, style="bold cyan"), _styled_text(header, value))
+    _emit_table(con, grid)
 
 
 def _warn_experimental(provider_name: str) -> None:
@@ -100,12 +252,6 @@ def _label_tracks_identity(account: Account, old_id: str) -> bool:
         account.extra.get(key) is not None and str(account.extra[key]) == account.label
         for key in ("email", "user_id")
     )
-
-
-def _style_alias(alias: str) -> str:
-    if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
-        return alias
-    return click.style(alias, fg="yellow", bold=True)
 
 
 def _record_deployment(
@@ -192,7 +338,7 @@ def _deployment_summary(items: list[Association]) -> str:
     for item in sorted(active, key=lambda entry: (entry.project or "", entry.home)):
         where = item.project or item.home
         labels.append(f"{where} ({item.mode})")
-    return ", ".join(labels)
+    return "\n".join(labels)
 
 
 def _holder_cell(account: Account) -> str:
@@ -1724,7 +1870,7 @@ def _other_projects(item) -> str:
             label = f"{label} (link)"
         if label not in names:
             names.append(label)
-    return ", ".join(names) if names else "-"
+    return "\n".join(names) if names else "-"
 
 
 def _render_status(report: ProjectReport) -> None:
@@ -1744,7 +1890,7 @@ def _render_status(report: ProjectReport) -> None:
                 if item.expires_in_seconds is not None
                 else "-"
             )
-            alias = _style_alias(item.alias) if item.alias else "-"
+            alias = item.alias or "-"
             rows.append(
                 (
                     item.ref or "-",

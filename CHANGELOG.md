@@ -2,6 +2,29 @@
 
 All notable changes to lairen are documented here.
 
+## 2.1.2 - 2026-12-25
+
+### Added
+
+- Added `rich>=13` as a runtime dependency (also declared in Pixi
+  `pypi-dependencies`).
+
+### Changed
+
+- Human-readable tables (`account list`, `account show` deployments,
+  `account alias`, `account usage`, `account scan`, `deploy list`, `status`,
+  and `providers`) now render through Rich instead of fixed-width padded
+  text:
+  - Uses a horizontal rounded `rich.Table` when natural column widths fit the
+    terminal width, and aligned key-value record blocks otherwise.
+  - Multi-deployment `DEPLOYED` and multi-project `OTHER PROJECTS` values
+    print one item per line instead of one long comma-joined line.
+  - Long paths and refs wrap on `/` and `-` boundaries without `…` ellipsis
+    truncation, and never exceed terminal width on interactive terminals.
+  - Aliases and state values are color-highlighted on TTYs; non-TTY / piped
+    output is plain text with no ANSI escapes, sized by `COLUMNS` (default
+    `120`). `--json` output is unchanged.
+
 ## 2.1.1 - 2026-12-25
 
 ### Added
